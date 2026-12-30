@@ -77,11 +77,11 @@ const submitReview = async (req, res) => {
 
     const [events] = await pool.execute("SELECT event_date, status FROM events WHERE id = ?", [eventId]);
     if (!events.length) return res.status(404).json({ success: false, message: "Event not found." });
-    if (new Date(events[0].event_date).getTime() > Date.now()) {
-      return res.status(400).json({ success: false, message: "Reviews can be submitted after the event date." });
+    if (String(events[0].status).toUpperCase() !== "COMPLETED") {
+      return res.status(400).json({ success: false, message: "Reviews are available only after the event is completed." });
     }
     const [bookings] = await pool.execute(
-      "SELECT id FROM bookings WHERE user_id = ? AND event_id = ? AND status IN ('CONFIRMED','COMPLETED') LIMIT 1",
+      "SELECT id FROM bookings WHERE user_id = ? AND event_id = ? AND status = 'CONFIRMED' LIMIT 1",
       [userId, eventId]);
     if (!bookings.length) return res.status(403).json({ success: false, message: "Only customers with a confirmed booking can review this event." });
 

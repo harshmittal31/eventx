@@ -131,7 +131,7 @@ Public routes intentionally omit authentication, for example event discovery and
 
 #### Important behavior and deployment notes
 
-- The JWT carries a role snapshot. Changing a user's role in MySQL does not revoke a JWT already issued; it may retain its previous role until it expires (at most two hours). The current implementation has no refresh-token or server-side revocation flow.
+- The JWT carries a role snapshot and a `tokenVersion` claim. Password changes and admin role changes increment the user's database `token_version`; authentication rejects JWTs whose version is stale. Existing JWTs also receive no role claim updates until re-authentication. Existing databases must apply `backend/migrations/20261230_user_token_version.sql` before this authentication behavior is deployed.
 - The client stores the JWT in `localStorage`. This is convenient for the current browser app but makes protection against cross-site scripting especially important. Production deployments should use HTTPS and a hardened token-storage strategy appropriate to their threat model.
 - `JWT_SECRET` must be a strong, private deployment secret. Never put it in frontend code or commit it to the repository.
 - API authorization must remain authoritative; client-side navigation or hidden buttons are not security controls.

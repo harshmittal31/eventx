@@ -14,14 +14,29 @@ const register = async (req, res) => {
             });
         }
 
-        if (password.length < 8) {
+        const normalizedName = name.trim();
+        if (normalizedName.length < 2 || normalizedName.length > 100) {
             return res.status(400).json({
                 success: false,
-                message: "Password must be at least 8 characters"
+                message: "Name must be between 2 and 100 characters"
             });
         }
 
         const normalizedEmail = email.trim().toLowerCase();
+        if (normalizedEmail.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+            return res.status(400).json({
+                success: false,
+                message: "Enter a valid email address"
+            });
+        }
+
+        if (password.length < 8 || password.length > 72) {
+            return res.status(400).json({
+                success: false,
+                message: "Password must be between 8 and 72 characters"
+            });
+        }
+
 
         // Check existing user
         const [existingUsers] = await pool.execute(
@@ -44,7 +59,7 @@ const register = async (req, res) => {
             `INSERT INTO users
             (name, email, password_hash)
             VALUES (?, ?, ?)`,
-            [name.trim(), normalizedEmail, passwordHash]
+            [normalizedName, normalizedEmail, passwordHash]
         );
 
         res.status(201).json({
