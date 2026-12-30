@@ -68,7 +68,7 @@ Run these commands from `backend`. The integration tests use the connection cred
 
 ### Schema verification
 
-`backend/schema.sql` matches the table definitions in `Eventx_complete_schema.sql` and the ticket-transfer migration, with an additional `users.token_version` column used to revoke stale sessions. It is a fresh-database script: dump-specific `AUTO_INCREMENT` counters and any existing data are omitted; the column types and constraints are taken from those sources rather than guessed.
+`backend/schema.sql` includes the base tables and the ticket-transfer migration, with an additional `users.token_version` column used to revoke stale sessions. It is a fresh-database script: dump-specific `AUTO_INCREMENT` counters and any existing data are omitted; the column types and constraints are taken from the original database definitions rather than guessed.
 
 One existing code/schema mismatch remains: `customerFeatureController` searches for bookings with status `COMPLETED`, while the supplied schema permits only `CONFIRMED` and `CANCELLED`. The current backend does not write `COMPLETED`; decide whether to add that status or remove the query branch before implementing booking completion. The `users.name` column is limited to 100 characters; profile updates enforce this, but registration does not.
 

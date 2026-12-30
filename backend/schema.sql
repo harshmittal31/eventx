@@ -1,4 +1,4 @@
--- Fresh-database table definitions matching Eventx_complete_schema.sql.
+-- Fresh-database table definitions for EventX.
 -- Dumped AUTO_INCREMENT counters and any existing database data are omitted.
 -- ticket_transfers also matches backend/migrations/20261122_ticket_transfers.sql.
 
