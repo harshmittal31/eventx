@@ -79,7 +79,7 @@ const login = async (req, res) => {
 
         // Find user
         const [users] = await pool.execute(
-            `SELECT id, name, email, password_hash, role
+            `SELECT id, name, email, password_hash, role, token_version
              FROM users
              WHERE email = ?`,
             [normalizedEmail]
@@ -111,7 +111,8 @@ const login = async (req, res) => {
         const token = jwt.sign(
             {
                 userId: user.id,
-                role: user.role
+                role: user.role,
+                tokenVersion: user.token_version
             },
             process.env.JWT_SECRET,
             {

@@ -124,7 +124,10 @@ const changeUserRole = async (req, res) => {
     }
 
     // Update role
-    await pool.execute("UPDATE users SET role = ? WHERE id = ?", [newRole, targetUserId]);
+    await pool.execute(
+      "UPDATE users SET role = ?, token_version = token_version + 1 WHERE id = ?",
+      [newRole, targetUserId]
+    );
 
     console.log(
       `[Admin Action] Admin #${requestingAdminId} changed user #${targetUserId} (${user.email}) role: ${oldRole} → ${newRole}`

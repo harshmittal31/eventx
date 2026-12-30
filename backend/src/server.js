@@ -1,6 +1,10 @@
+require("dotenv").config();
+const validateEnv = require("./config/validateEnv");
+
+validateEnv();
+
 const app = require("./app");
 const expireSeatLocks = require("./utils/expireSeatLocks");
-require("dotenv").config();
 
 const PORT = process.env.PORT || 5000;
 

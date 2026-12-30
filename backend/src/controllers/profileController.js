@@ -106,10 +106,13 @@ const changeMyPassword = async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
-    await pool.execute("UPDATE users SET password_hash = ? WHERE id = ?", [passwordHash, userId]);
+    await pool.execute(
+      "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+      [passwordHash, userId]
+    );
     return res.json({
       success: true,
-      message: "Password changed successfully. Sign out of other sessions if applicable."
+      message: "Password changed successfully. Please sign in again."
     });
   } catch (error) {
     console.error("Change password error:", error);

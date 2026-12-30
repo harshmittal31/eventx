@@ -947,6 +947,9 @@ button:disabled {
   color: #166534;
 }
 .booking-status-badge.cancelled { background: #fee2e2; color: #991b1b; }
+.booking-status-badge.pending { background: #fef3c7; color: #92400e; }
+.booking-status-badge.completed { background: #dcfce7; color: #166534; }
+.booking-status-badge.rejected { background: #fee2e2; color: #991b1b; }
 .my-booking-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 22px; }
 .my-booking-tickets { margin-top: 18px; }
 .my-booking-tickets h4 { margin-bottom: 8px; }
@@ -997,6 +1000,36 @@ button:disabled {
   margin: 8px 0 0;
   color: #b45309;
   font-size: 13px;
+}
+.ticket-transfers {
+  margin: 20px 0;
+  padding: 16px;
+  border: 1px solid #e1e6ef;
+  border-radius: 12px;
+  background: #fff;
+}
+.ticket-transfers h3 { margin: 0 0 12px; }
+.ticket-transfer-list { display: grid; gap: 10px; }
+.ticket-transfer-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px;
+  border: 1px solid #e1e6ef;
+  border-radius: 10px;
+}
+.ticket-transfer-card p { margin: 5px 0 0; color: #68718f; font-size: 0.9rem; }
+.ticket-transfer-note { margin: 8px 0; color: #92400e; font-size: 0.9rem; }
+.ticket-transfer-form { width: 100%; display: grid; justify-items: center; gap: 8px; }
+.ticket-transfer-recipient { width: min(100%, 360px); display: grid; gap: 6px; color: #526078; font-size: 0.9rem; }
+.ticket-transfer-recipient input {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 10px;
 }
 /* Verify Ticket page */
 .verify-ticket-panel {

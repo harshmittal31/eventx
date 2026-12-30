@@ -17,26 +17,60 @@ Booking confirmation consumes active seat locks in a database transaction and cr
 
 ## Setup
 
-Requirements: Node.js, npm, and a MySQL database initialized with the EventX tables.
+Requirements: Node.js, npm, and MySQL 8.0 or later.
 
-1. Configure `backend/.env` with `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `JWT_SECRET`, and `TICKET_HMAC_SECRET`.
-2. Install backend dependencies and start the API:
+1. Create an empty database and initialize its tables from `backend/schema.sql`:
 
    ```powershell
    cd backend
+   mysql -h localhost -u your_db_user -p -e "CREATE DATABASE your_eventx_database CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+   Get-Content .\schema.sql | mysql -h localhost -u your_db_user -p your_eventx_database
+   ```
+
+2. Copy `backend/.env.example` to `backend/.env` and set `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `JWT_SECRET`, and `TICKET_HMAC_SECRET`:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+   `PORT` defaults to `5000`; `FRONTEND_URL` defaults to `http://localhost:5173`. The API exits with a list of missing required variables if its configuration is incomplete.
+
+3. Install backend dependencies and start the API:
+
+   ```powershell
    npm install
    npm run dev
    ```
 
-3. In another terminal, install and start the frontend:
+4. In another terminal, copy `frontend/.env.example` to `frontend/.env`, then install and start the frontend:
 
    ```powershell
    cd frontend
+   Copy-Item .env.example .env
    npm install
    npm run dev
    ```
 
 The API health check is `GET /api/health`.
+
+### Backend tests
+
+The backend integration tests use a separate MySQL database; they refuse to run when `TEST_DB_NAME` matches `DB_NAME`. Create and initialize a dedicated test database before running the full suite. If `eventx_test` already exists, choose a new empty name and set `TEST_DB_NAME` to that name:
+
+```powershell
+mysql -h localhost -u your_db_user -p -e "CREATE DATABASE eventx_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+Get-Content .\schema.sql | mysql -h localhost -u your_db_user -p eventx_test
+$env:TEST_DB_NAME = "eventx_test"
+npm test
+```
+
+Run these commands from `backend`. The integration tests use the connection credentials in `backend/.env`, select `TEST_DB_NAME` (default `eventx_test`), and only read from that database. Authentication middleware unit tests can run without MySQL with `node --test test/authMiddleware.test.js`.
+
+### Schema verification
+
+`backend/schema.sql` matches the table definitions in `Eventx_complete_schema.sql` and the ticket-transfer migration, with an additional `users.token_version` column used to revoke stale sessions. It is a fresh-database script: dump-specific `AUTO_INCREMENT` counters and any existing data are omitted; the column types and constraints are taken from those sources rather than guessed.
+
+One existing code/schema mismatch remains: `customerFeatureController` searches for bookings with status `COMPLETED`, while the supplied schema permits only `CONFIRMED` and `CANCELLED`. The current backend does not write `COMPLETED`; decide whether to add that status or remove the query branch before implementing booking completion. The `users.name` column is limited to 100 characters; profile updates enforce this, but registration does not.
 
 ## API overview
 
@@ -101,27 +135,14 @@ Cancelling the owning booking or event also cancels the pending ticket and marks
 
 Apply [20261122_ticket_transfers.sql](backend/migrations/20261122_ticket_transfers.sql) before deploying the new endpoints. It creates `ticket_transfers` and widens `tickets.status` to support `PENDING_TRANSFER`.
 
+For an existing database, also apply [20261230_user_token_version.sql](backend/migrations/20261230_user_token_version.sql) once before deploying this version. Existing JWTs do not contain a token version and will be rejected after deployment, so users must sign in again. Password changes and admin role changes revoke that user's existing sessions.
+
 ## Verification results
 
-<!-- CONCURRENCY_RESULTS_START -->
-Last run: 2026-11-22T05:03:12.558Z
-
-| Scenario | Result | Details |
-|---|---|---|
-| Per-event venue layout and tier pricing | PASS | custom JSON accepted, 6 seats priced by tier, incomplete row coverage rejected |
-| N-of-M headline (500 users / 100 seats) | PASS | initial_attempts=500, users=500, booked=100, failed=400, retries=0, oversold=0, double-booked=0 |
-| Lock expiry under load (200 seats) | PASS | locked=200, confirmed=100, expired-and-returned=100, rebooked=100 |
-| Sold-out → cancellation → waitlist (E2E) | PASS | sold-out=5, cancelled=1, first waiter promoted and confirmed, seat leaks=0 |
-| Atomic ticket transfer and race | PASS | pending status verified, accepted owner=13416, race=COMPLETED |
-<!-- CONCURRENCY_RESULTS_END -->
-
-| Area | Result |
+| Check | Result |
 |---|---|
-| Backend unit tests | PASS — 13/13 |
-| Backend integration tests | PASS — 15/15, including auth/profile, events, seats/bookings, tickets/audit, cancellation, waitlist, wishlist/reviews/support, notifications, and refund status transitions |
-| Concurrency and E2E | PASS — all 5 scenarios above |
-| Backend JavaScript syntax | PASS — 40 files |
-| Frontend production build | PASS — build emits a warning for a minified JavaScript chunk over 500 kB |
-| Frontend browser smoke test | PASS — event listing/search/filter/details, login/register form, and required-field validation |
+| Authentication middleware unit tests | PASS — 4/4 via `node --test test/authMiddleware.test.js` |
+| Full backend integration suite | Not run in this security-fix session; requires `backend/.env` and an initialized isolated MySQL test database |
+| Backend dependency audit | PASS — `npm audit` reports 0 vulnerabilities |
+| Frontend production build | PASS — Vite reports a minified chunk over 500 kB |
 | Frontend lint | PASS — `npm run lint` |
-| Read-only k6 load test | PASS — 100 VUs, 8,610 requests/checks, 0 failed requests/checks; p95 response time 5.62 ms |

@@ -242,9 +242,12 @@ const acceptTransfer = async (req, res) => {
             throw new Error("Ticket ownership could not be reassigned");
         }
 
+        const newQrNonce = crypto.randomBytes(16).toString("hex");
         const [ticketUpdate] = await connection.execute(
-            "UPDATE tickets SET status = 'VALID' WHERE id = ? AND status = 'PENDING_TRANSFER'",
-            [transfer.ticket_id]
+            `UPDATE tickets
+             SET status = 'VALID', qr_nonce = ?
+             WHERE id = ? AND status = 'PENDING_TRANSFER'`,
+            [newQrNonce, transfer.ticket_id]
         );
         if (ticketUpdate.affectedRows !== 1) {
             throw new Error("Ticket status could not be restored after transfer");
@@ -402,8 +405,55 @@ const rejectTransfer = async (req, res) => {
     }
 };
 
+const getMyTransfers = async (req, res) => {
+    try {
+        const userId = Number(req.user.userId);
+        const [transfers] = await pool.execute(
+            `SELECT tt.id, tt.ticket_id, tt.sender_user_id, tt.recipient_user_id,
+                    tt.status, tt.created_at, t.ticket_code, t.status AS ticket_status,
+                    e.name AS event_name, s.seat_number,
+                    sender.email AS sender_email, recipient.email AS recipient_email
+             FROM ticket_transfers tt
+             JOIN tickets t ON t.id = tt.ticket_id
+             JOIN booking_seats bs ON bs.id = t.booking_seat_id
+             JOIN bookings b ON b.id = bs.booking_id
+             JOIN events e ON e.id = b.event_id
+             JOIN seats s ON s.id = bs.seat_id
+             JOIN users sender ON sender.id = tt.sender_user_id
+             JOIN users recipient ON recipient.id = tt.recipient_user_id
+             WHERE tt.sender_user_id = ? OR tt.recipient_user_id = ?
+             ORDER BY tt.created_at DESC`,
+            [userId, userId]
+        );
+
+        return res.status(200).json({
+            success: true,
+            transfers: transfers.map((transfer) => ({
+                id: transfer.id,
+                ticketId: transfer.ticket_id,
+                ticketCode: transfer.ticket_code,
+                ticketStatus: transfer.ticket_status,
+                eventName: transfer.event_name,
+                seatNumber: transfer.seat_number,
+                senderEmail: transfer.sender_email,
+                recipientEmail: transfer.recipient_email,
+                status: transfer.status,
+                createdAt: transfer.created_at,
+                isSender: Number(transfer.sender_user_id) === userId
+            }))
+        });
+    } catch (error) {
+        console.error("Ticket transfer history error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to load ticket transfers"
+        });
+    }
+};
+
 module.exports = {
     initiateTransfer,
     acceptTransfer,
-    rejectTransfer
+    rejectTransfer,
+    getMyTransfers
 };

@@ -3,7 +3,7 @@ import "./App.css";
 import StaffDashboard from "./StaffDashboard";
 import { Html5QrcodeScanner } from "html5-qrcode";
 
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 const SECTION_INFO = {
   VIP: { label: "VIP", color: "vip", description: "Premium experience" },
@@ -64,6 +64,11 @@ function App() {
   const [cancellingBooking, setCancellingBooking] = useState(false);
   const [myBookings, setMyBookings] = useState([]);
   const [myTickets, setMyTickets] = useState([]);
+  const [myTransfers, setMyTransfers] = useState([]);
+  const [transferEmails, setTransferEmails] = useState({});
+  const [transferActionId, setTransferActionId] = useState(null);
+  const [transferError, setTransferError] = useState("");
+  const [transferMessage, setTransferMessage] = useState("");
   const [bookingsLoading, setBookingsLoading] = useState(false);
   const [bookingsError, setBookingsError] = useState("");
   const [showProfile, setShowProfile] = useState(false);
@@ -340,6 +345,7 @@ function App() {
     if (!token) {
       setMyBookings([]);
       setMyTickets([]);
+      setMyTransfers([]);
       setBookingsError("");
       return;
     }
@@ -370,6 +376,15 @@ function App() {
         throw new Error(ticketData.message || "Bookings loaded, but ticket QR codes could not be loaded.");
       }
       setMyTickets(Array.isArray(ticketData.tickets) ? ticketData.tickets : []);
+
+      const transferResponse = await fetch(`${API_BASE}/tickets/transfer/my`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const transferData = await transferResponse.json().catch(() => ({}));
+      if (!transferResponse.ok || transferData.success === false) {
+        throw new Error(transferData.message || "Bookings loaded, but ticket transfers could not be loaded.");
+      }
+      setMyTransfers(Array.isArray(transferData.transfers) ? transferData.transfers : []);
     } catch (err) {
       setBookingsError(err.message || "Could not load your booking history.");
     } finally {
@@ -393,6 +408,48 @@ function App() {
       throw new Error(data.message || `Request failed (${response.status}).`);
     }
     return data;
+  };
+
+  const sendTicketTransfer = async (ticketId) => {
+    const recipientEmail = String(transferEmails[ticketId] || "").trim();
+    if (!recipientEmail) {
+      setTransferError("Enter the recipient's account email.");
+      return;
+    }
+
+    setTransferActionId(ticketId);
+    setTransferError("");
+    setTransferMessage("");
+    try {
+      const data = await customerRequest("/tickets/transfer", {
+        method: "POST",
+        body: JSON.stringify({ ticketId, recipientEmail }),
+      });
+      setTransferMessage(data.message || "Transfer request sent. Status: PENDING.");
+      setTransferEmails((current) => ({ ...current, [ticketId]: "" }));
+      await fetchMyBookings();
+    } catch (err) {
+      setTransferError(err.message || "Unable to send ticket transfer.");
+    } finally {
+      setTransferActionId(null);
+    }
+  };
+
+  const respondToTicketTransfer = async (transferId, action) => {
+    setTransferActionId(transferId);
+    setTransferError("");
+    setTransferMessage("");
+    try {
+      const data = await customerRequest(`/tickets/transfer/${transferId}/${action}`, {
+        method: "POST",
+      });
+      setTransferMessage(data.message || `Ticket transfer ${action === "accept" ? "accepted" : "rejected"}.`);
+      await fetchMyBookings();
+    } catch (err) {
+      setTransferError(err.message || "Unable to update ticket transfer.");
+    } finally {
+      setTransferActionId(null);
+    }
   };
 
   const fetchWishlist = async () => {
@@ -1847,6 +1904,61 @@ function App() {
             </div>
           </div>
 
+          <section className="ticket-transfers" aria-labelledby="ticket-transfers-heading">
+            <h3 id="ticket-transfers-heading">Ticket transfers</h3>
+            {transferError && <div className="inline-error" role="alert">{transferError}</div>}
+            {transferMessage && <div className="state-message" role="status">{transferMessage}</div>}
+            {myTransfers.length === 0 ? (
+              <p className="empty-selection">No ticket transfers yet.</p>
+            ) : (
+              <div className="ticket-transfer-list">
+                {myTransfers.map((transfer) => {
+                  const status = String(transfer.status || "").toUpperCase();
+                  const incomingPending = !transfer.isSender && status === "PENDING";
+                  return (
+                    <article className="ticket-transfer-card" key={transfer.id}>
+                      <div>
+                        <strong>{transfer.eventName || "Event"}{transfer.seatNumber ? ` · Seat ${transfer.seatNumber}` : ""}</strong>
+                        <p>
+                          {transfer.isSender
+                            ? `To ${transfer.recipientEmail}`
+                            : `From ${transfer.senderEmail}`}
+                          {transfer.ticketCode ? ` · Ticket ${transfer.ticketCode}` : ""}
+                        </p>
+                      </div>
+                      <span className={`booking-status-badge ${status.toLowerCase()}`}>
+                        {status === "COMPLETED" && transfer.isSender ? "TRANSFERRED" : status}
+                      </span>
+                      {incomingPending && (
+                        <div className="customer-feature-actions">
+                          <button
+                            className="refresh-button"
+                            type="button"
+                            onClick={() => respondToTicketTransfer(transfer.id, "accept")}
+                            disabled={transferActionId === transfer.id}
+                          >
+                            {transferActionId === transfer.id ? "Updating…" : "Accept ticket"}
+                          </button>
+                          <button
+                            className="refresh-button"
+                            type="button"
+                            onClick={() => respondToTicketTransfer(transfer.id, "reject")}
+                            disabled={transferActionId === transfer.id}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                      {transfer.isSender && status === "PENDING" && (
+                        <p className="ticket-transfer-note">Ticket unavailable to you while the transfer is pending.</p>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {bookingsLoading && myBookings.length === 0 && (
             <div className="state-message">Loading your bookings…</div>
           )}
@@ -1935,13 +2047,16 @@ function App() {
                         (ticketCode && String(item.ticket_code) === String(ticketCode))
                       );
                       const seatName = ticket.seatNumber ?? ticket.seat_number ?? qrTicket?.seat_number;
+                      const ticketStatus = String(ticket.status ?? qrTicket?.status ?? "").toUpperCase();
                       return (
                         <div className="booking-ticket-card" key={ticketId ?? ticketCode}>
                           <div className="confirmation-detail">
                             <span>{seatName ? `Seat ${seatName}` : `Ticket ${ticketId ?? ""}`}</span>
-                            <strong>{ticketCode || "Ticket code unavailable"}{(ticket.status ?? qrTicket?.status) ? ` · ${ticket.status ?? qrTicket?.status}` : ""}</strong>
+                            <strong>{ticketCode || "Ticket code unavailable"}{ticketStatus ? ` · ${ticketStatus}` : ""}</strong>
                           </div>
-                          {qrTicket?.qr_code ? (
+                          {ticketStatus === "PENDING_TRANSFER" ? (
+                            <p className="ticket-transfer-note">Transfer pending. This ticket cannot be used until the request is resolved.</p>
+                          ) : qrTicket?.qr_code ? (
                             <div className="ticket-qr-wrap">
                               <img
                                 className="ticket-qr-image"
@@ -1955,6 +2070,31 @@ function App() {
                                 <a className="refresh-button" href={qrTicket.qr_code} download={`EventX-${ticketCode || ticketId}.png`}>Download QR</a>
                                 <button className="refresh-button" type="button" onClick={() => window.print()}>Print ticket</button>
                               </div>
+                              {ticketStatus === "VALID" && (
+                                <div className="ticket-transfer-form">
+                                  <label className="ticket-transfer-recipient">
+                                    Recipient account email
+                                    <input
+                                      type="email"
+                                      value={transferEmails[ticketId] || ""}
+                                      onChange={(event) => setTransferEmails((current) => ({
+                                        ...current,
+                                        [ticketId]: event.target.value,
+                                      }))}
+                                      placeholder="name@example.com"
+                                      autoComplete="email"
+                                    />
+                                  </label>
+                                  <button
+                                    className="refresh-button"
+                                    type="button"
+                                    onClick={() => sendTicketTransfer(ticketId)}
+                                    disabled={transferActionId === ticketId}
+                                  >
+                                    {transferActionId === ticketId ? "Sending…" : "Transfer ticket"}
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           ) : (
                             <p className="ticket-qr-pending">QR code is not available for this ticket.</p>
