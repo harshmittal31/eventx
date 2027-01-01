@@ -625,11 +625,11 @@ export default function StaffDashboard() {
                         venueName: eventItem.venue_name || eventItem.venueName || "",
                         eventDate: dateForInput(eventItem.event_date),
                       })}>Edit details</button>}
-                      {status !== "PUBLISHED" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => saveEventChanges(eventItem.id, { status: "PUBLISHED" })}>Publish</button>}
-                      {status !== "DRAFT" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => saveEventChanges(eventItem.id, { status: "DRAFT" })}>Set draft</button>}
-                      {status !== "COMPLETED" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => saveEventChanges(eventItem.id, { status: "COMPLETED" })}>Mark completed</button>}
-                      {status !== "CANCELLED" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => {
-                        const ok = window.confirm(`Cancel event “${eventItem.name}”? Existing bookings and tickets will not be deleted.`);
+                      {status === "DRAFT" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => saveEventChanges(eventItem.id, { status: "PUBLISHED" })}>Publish</button>}
+                      {status === "PUBLISHED" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => saveEventChanges(eventItem.id, { status: "DRAFT" })}>Set draft</button>}
+                      {status === "PUBLISHED" && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => saveEventChanges(eventItem.id, { status: "COMPLETED" })}>Mark completed</button>}
+                      {(status === "DRAFT" || status === "PUBLISHED") && <button className="staff-secondary" disabled={savingEventId === eventItem.id} onClick={() => {
+                        const ok = window.confirm(`Cancel event “${eventItem.name}”? Existing bookings and tickets will be cancelled. This free demo does not charge customers.`);
                         if (ok) saveEventChanges(eventItem.id, { status: "CANCELLED" });
                       }}>Cancel event</button>}
                     </div>

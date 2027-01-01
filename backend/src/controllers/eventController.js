@@ -1,6 +1,7 @@
 const pool = require("../config/db");
 const venueConfig = require("../config/venueConfig.json");
 const validateVenueLayout = require("../utils/venueLayout");
+const { isEventStatusTransitionAllowed } = require("../utils/eventStatusTransitions");
 
 const createEvent = async (req, res) => {
     let connection;
@@ -285,7 +286,7 @@ const updateEvent = async (req, res) => {
         transactionStarted = true;
 
         const [beforeRows] = await connection.query(
-            "SELECT id, name, status FROM events WHERE id = ? FOR UPDATE",
+            "SELECT id, name, status, event_date FROM events WHERE id = ? FOR UPDATE",
             [eventId]
         );
         if (!beforeRows.length) {
@@ -296,6 +297,58 @@ const updateEvent = async (req, res) => {
 
         const previousEvent = beforeRows[0];
         const requestedStatus = status === undefined ? null : String(status).toUpperCase();
+        const effectiveEventDate = eventDate === undefined
+            ? new Date(previousEvent.event_date)
+            : new Date(eventDate);
+
+        if (
+            requestedStatus === "COMPLETED" &&
+            effectiveEventDate.getTime() > Date.now()
+        ) {
+            await connection.rollback();
+            transactionStarted = false;
+            return res.status(409).json({
+                success: false,
+                message: "An event cannot be completed before it starts"
+            });
+        }
+
+        if (requestedStatus !== null && requestedStatus !== previousEvent.status) {
+            let hasBookingsOrLocks = false;
+            if (previousEvent.status === "PUBLISHED" && requestedStatus === "DRAFT") {
+                const [activityRows] = await connection.query(
+                    `SELECT
+                        EXISTS (SELECT 1 FROM bookings WHERE event_id = ?) AS has_bookings,
+                        EXISTS (
+                            SELECT 1
+                            FROM seat_locks sl
+                            JOIN seats s ON s.id = sl.seat_id
+                            WHERE s.event_id = ?
+                              AND sl.status = 'ACTIVE'
+                              AND sl.expires_at > CURRENT_TIMESTAMP
+                        ) AS has_active_locks`,
+                    [eventId, eventId]
+                );
+                hasBookingsOrLocks =
+                    Number(activityRows[0].has_bookings) === 1 ||
+                    Number(activityRows[0].has_active_locks) === 1;
+            }
+
+            if (!isEventStatusTransitionAllowed(
+                previousEvent.status,
+                requestedStatus,
+                hasBookingsOrLocks
+            )) {
+                await connection.rollback();
+                transactionStarted = false;
+                return res.status(409).json({
+                    success: false,
+                    message: "This event status transition is not allowed"
+                });
+            }
+
+        }
+
         const becomingCancelled = requestedStatus === "CANCELLED" && previousEvent.status !== "CANCELLED";
         values.push(eventId);
         await connection.execute(`UPDATE events SET ${updates.join(", ")} WHERE id = ?`, values);
@@ -306,6 +359,7 @@ const updateEvent = async (req, res) => {
         let locksReleased = 0;
         let notificationsCreated = 0;
         let refundRequestsCreated = 0;
+        let waitlistEntriesCancelled = 0;
 
         // Process cancellation atomically. This also safely repairs any prior
         // partial rollout: repeated cancellation is idempotent due to unique keys.
@@ -337,7 +391,7 @@ const updateEvent = async (req, res) => {
                 cancelledBookings += bookingUpdate.affectedRows;
 
                 const title = "Event cancelled";
-                const message = `The event "${previousEvent.name}" has been cancelled by the organizer. Booking ${booking.booking_reference || `#${booking.id}`} remains in your history. Your refund request is recorded as PENDING REVIEW. No money has been transferred automatically.`;
+                const message = `The event "${previousEvent.name}" has been cancelled by the organizer. Booking ${booking.booking_reference || `#${booking.id}`} remains in your history. This was a free reservation; no money was charged and no refund is due.`;
                 const [noticeResult] = await connection.query(
                     `INSERT IGNORE INTO event_notifications
                      (user_id, event_id, booking_id, type, title, message)
@@ -346,14 +400,6 @@ const updateEvent = async (req, res) => {
                 );
                 notificationsCreated += noticeResult.affectedRows;
 
-                // One refund request per booking; UNIQUE(booking_id) prevents duplicates.
-                const [refundResult] = await connection.query(
-                    `INSERT IGNORE INTO refund_requests
-                     (booking_id, user_id, event_id, amount, reason, status)
-                     VALUES (?, ?, ?, ?, 'EVENT_CANCELLED', 'PENDING_REVIEW')`,
-                    [booking.id, booking.user_id, eventId, booking.total_amount || 0]
-                );
-                refundRequestsCreated += refundResult.affectedRows;
             }
 
             // Cancel any remaining tickets associated with this event's bookings,
@@ -398,6 +444,14 @@ const updateEvent = async (req, res) => {
                 [eventId]
             );
             locksReleased = lockUpdate.affectedRows;
+
+            const [waitlistUpdate] = await connection.query(
+                `UPDATE waitlist
+                 SET status = 'CANCELLED'
+                 WHERE event_id = ? AND status IN ('WAITING', 'NOTIFIED')`,
+                [eventId]
+            );
+            waitlistEntriesCancelled = waitlistUpdate.affectedRows;
         }
 
         const [eventRows] = await connection.query(
@@ -413,7 +467,7 @@ const updateEvent = async (req, res) => {
         return res.json({
             success: true,
             message: requestedStatus === "CANCELLED"
-                ? "Event cancelled. Confirmed bookings and tickets were cancelled, seats and active locks were released, notifications and refund requests were recorded."
+                ? "Event cancelled. Confirmed bookings and tickets were cancelled, seats and active locks were released, and active waitlist entries were cancelled. No payment was taken."
                 : "Event updated successfully",
             event: eventRows[0],
             cancellation: requestedStatus === "CANCELLED" ? {
@@ -424,8 +478,9 @@ const updateEvent = async (req, res) => {
                 locksReleased,
                 notificationsCreated,
                 refundRequestsCreated,
-                refundStatus: "PENDING_REVIEW",
-                refundNote: "This records refund requests only; actual payment refunds require payment-provider integration."
+                waitlistEntriesCancelled,
+                refundStatus: "NOT_APPLICABLE",
+                refundNote: "This free reservation demo does not charge customers, so no refund is due."
             } : null
         });
     } catch (error) {
@@ -434,7 +489,7 @@ const updateEvent = async (req, res) => {
         }
         console.error("Update event/cancellation error:", error);
         if (error.code === "ER_NO_SUCH_TABLE") {
-            return res.status(500).json({ success: false, message: "Run the event notification/refund SQL migration before cancelling events." });
+            return res.status(500).json({ success: false, message: "Required event notification database tables are missing." });
         }
         return res.status(500).json({
             success: false,

@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const pool = require("../config/db");
+const promoteNextWaitlistEntry = require("../utils/promoteNextWaitlistEntry");
 
 
 // ======================================================
@@ -265,11 +266,13 @@ const getMyWaitlist = async (req, res) => {
             SELECT
                 w.id,
                 w.event_id,
-                w.user_id,
                 w.status,
                 w.position,
                 w.created_at,
                 w.notified_at,
+                sl.expires_at AS offer_expires_at,
+                s.seat_number AS offered_seat_number,
+                s.section AS offered_section,
 
                 e.name AS event_name,
                 e.status AS event_status,
@@ -280,6 +283,11 @@ const getMyWaitlist = async (req, res) => {
 
             JOIN events e
                 ON w.event_id = e.id
+            LEFT JOIN seat_locks sl
+                ON sl.id = w.seat_lock_id
+               AND sl.user_id = w.user_id
+            LEFT JOIN seats s
+                ON s.id = sl.seat_id
 
             WHERE w.user_id = ?
 
@@ -375,6 +383,30 @@ const promoteWaitlist = async (req, res) => {
 
         await connection.beginTransaction();
 
+        const [eventRows] = await connection.query(
+            `SELECT id, status, event_date > CURRENT_TIMESTAMP AS is_upcoming
+             FROM events
+             WHERE id = ?
+             FOR UPDATE`,
+            [eventId]
+        );
+        if (!eventRows.length) {
+            await connection.rollback();
+            return res.status(404).json({
+                success: false,
+                message: "Event not found"
+            });
+        }
+        if (
+            eventRows[0].status !== "PUBLISHED" ||
+            Number(eventRows[0].is_upcoming) !== 1
+        ) {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: "Waitlist promotions are available only for future published events."
+            });
+        }
 
         // --------------------------------------------------
         // 1. Find FIRST WAITING user
@@ -541,7 +573,7 @@ const promoteWaitlist = async (req, res) => {
         // 7. Change seat AVAILABLE → HELD
         // --------------------------------------------------
 
-        await connection.query(
+        const [seatUpdateResult] = await connection.query(
             `
             UPDATE seats
 
@@ -554,26 +586,33 @@ const promoteWaitlist = async (req, res) => {
             [seat.id]
         );
 
+        if (seatUpdateResult.affectedRows !== 1) {
+            throw new Error("Seat was no longer available for waitlist promotion");
+        }
 
         // --------------------------------------------------
         // 8. Change waitlist WAITING → NOTIFIED
         // --------------------------------------------------
 
-        await connection.query(
+        const [waitlistUpdateResult] = await connection.query(
             `
             UPDATE waitlist
 
             SET
                 status = 'NOTIFIED',
-                notified_at = CURRENT_TIMESTAMP
+                notified_at = CURRENT_TIMESTAMP,
+                seat_lock_id = ?
 
             WHERE id = ?
 
             AND status = 'WAITING'
             `,
-            [waitlistEntry.id]
+            [lockId, waitlistEntry.id]
         );
 
+        if (waitlistUpdateResult.affectedRows !== 1) {
+            throw new Error("Waitlist entry changed while creating an offer");
+        }
 
         // --------------------------------------------------
         // 9. Commit
@@ -660,16 +699,79 @@ const leaveWaitlist = async (req, res) => {
     if (!Number.isSafeInteger(eventId) || eventId < 1) {
         return res.status(400).json({ success: false, message: "Valid event ID is required." });
     }
+    const connection = await pool.getConnection();
     try {
-        const [result] = await pool.execute(
-            "DELETE FROM waitlist WHERE event_id = ? AND user_id = ? AND status IN ('WAITING','NOTIFIED')",
+        await connection.beginTransaction();
+
+        const [eventRows] = await connection.query(
+            "SELECT id FROM events WHERE id = ? FOR UPDATE",
+            [eventId]
+        );
+        if (!eventRows.length) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Event not found." });
+        }
+
+        const [entries] = await connection.query(
+            `SELECT id, status, seat_lock_id
+             FROM waitlist
+             WHERE event_id = ? AND user_id = ?
+               AND status IN ('WAITING', 'NOTIFIED')
+             FOR UPDATE`,
             [eventId, userId]
         );
-        if (!result.affectedRows) return res.status(404).json({ success: false, message: "No active waitlist entry was found." });
+        if (!entries.length) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "No active waitlist entry was found." });
+        }
+
+        const entry = entries[0];
+        await connection.query(
+            `UPDATE waitlist
+             SET status = 'CANCELLED'
+             WHERE id = ? AND status IN ('WAITING', 'NOTIFIED')`,
+            [entry.id]
+        );
+
+        if (entry.status === "NOTIFIED" && entry.seat_lock_id) {
+            const [locks] = await connection.query(
+                "SELECT id, seat_id, status FROM seat_locks WHERE id = ? FOR UPDATE",
+                [entry.seat_lock_id]
+            );
+            if (locks.length && locks[0].status === "ACTIVE") {
+                await connection.query(
+                    "UPDATE seat_locks SET status = 'CANCELLED' WHERE id = ? AND status = 'ACTIVE'",
+                    [entry.seat_lock_id]
+                );
+                const [releasedSeat] = await connection.query(
+                    `UPDATE seats
+                     SET status = 'AVAILABLE'
+                     WHERE id = ? AND status = 'HELD'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM seat_locks
+                           WHERE seat_id = ? AND status = 'ACTIVE'
+                             AND expires_at > CURRENT_TIMESTAMP
+                       )`,
+                    [locks[0].seat_id, locks[0].seat_id]
+                );
+                if (releasedSeat.affectedRows === 1) {
+                    await promoteNextWaitlistEntry(connection, eventId, locks[0].seat_id);
+                }
+            }
+        }
+
+        await connection.commit();
         return res.json({ success: true, message: "You have left the waitlist." });
     } catch (error) {
+        try {
+            await connection.rollback();
+        } catch (rollbackError) {
+            console.error("Leave waitlist rollback error:", rollbackError);
+        }
         console.error("Leave waitlist error:", error);
         return res.status(500).json({ success: false, message: "Unable to leave waitlist." });
+    } finally {
+        connection.release();
     }
 };
 

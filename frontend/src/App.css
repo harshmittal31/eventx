@@ -325,6 +325,10 @@ button:disabled {
   background: #fbfcfd;
 }
 
+.section-custom {
+  background: #fbfaf7;
+}
+
 /* ---------- Section headings ---------- */
 
 .section-heading {

@@ -124,12 +124,26 @@ CREATE TABLE ticket_transfers (
     ticket_id BIGINT UNSIGNED NOT NULL,
     sender_user_id BIGINT UNSIGNED NOT NULL,
     recipient_user_id BIGINT UNSIGNED NOT NULL,
+    source_booking_id BIGINT UNSIGNED NULL DEFAULT NULL,
+    recipient_booking_id BIGINT UNSIGNED NULL DEFAULT NULL,
     status ENUM('PENDING', 'COMPLETED', 'REJECTED') NOT NULL DEFAULT 'PENDING',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     resolved_at TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (id),
     KEY idx_ticket_transfers_ticket_status (ticket_id, status),
-    KEY idx_ticket_transfers_recipient_status (recipient_user_id, status)
+    KEY idx_ticket_transfers_recipient_status (recipient_user_id, status),
+    KEY idx_ticket_transfers_sender_booking (source_booking_id),
+    KEY idx_ticket_transfers_recipient_booking (recipient_booking_id),
+    CONSTRAINT fk_ticket_transfers_ticket
+        FOREIGN KEY (ticket_id) REFERENCES tickets (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_ticket_transfers_sender
+        FOREIGN KEY (sender_user_id) REFERENCES users (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_ticket_transfers_recipient
+        FOREIGN KEY (recipient_user_id) REFERENCES users (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_ticket_transfers_source_booking
+        FOREIGN KEY (source_booking_id) REFERENCES bookings (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_ticket_transfers_recipient_booking
+        FOREIGN KEY (recipient_booking_id) REFERENCES bookings (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE waitlist (
@@ -140,13 +154,17 @@ CREATE TABLE waitlist (
     position INT UNSIGNED NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     notified_at TIMESTAMP NULL DEFAULT NULL,
+    seat_lock_id CHAR(36) NULL DEFAULT NULL,
     PRIMARY KEY (id),
     KEY idx_waitlist_event_status_position (event_id, status, position),
     KEY idx_waitlist_user (user_id),
+    UNIQUE KEY uq_waitlist_seat_lock (seat_lock_id),
     CONSTRAINT fk_waitlist_event
         FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE CASCADE,
     CONSTRAINT fk_waitlist_user
-        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    CONSTRAINT fk_waitlist_seat_lock
+        FOREIGN KEY (seat_lock_id) REFERENCES seat_locks (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE ticket_verification_logs (
@@ -240,7 +258,14 @@ CREATE TABLE refund_requests (
     PRIMARY KEY (id),
     UNIQUE KEY uq_refund_request_booking (booking_id),
     KEY idx_refund_requests_status (status, created_at),
-    KEY idx_refund_requests_user (user_id, created_at)
+    KEY idx_refund_requests_user (user_id, created_at),
+    KEY idx_refund_requests_event (event_id),
+    CONSTRAINT fk_refund_requests_booking
+        FOREIGN KEY (booking_id) REFERENCES bookings (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_refund_requests_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_refund_requests_event
+        FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE event_notifications (
@@ -256,5 +281,12 @@ CREATE TABLE event_notifications (
     PRIMARY KEY (id),
     UNIQUE KEY uq_event_notification_once (user_id, event_id, booking_id, type),
     KEY idx_event_notifications_user_created (user_id, created_at),
-    KEY idx_event_notifications_event (event_id)
+    KEY idx_event_notifications_event (event_id),
+    KEY idx_event_notifications_booking (booking_id),
+    CONSTRAINT fk_event_notifications_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    CONSTRAINT fk_event_notifications_event
+        FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE CASCADE,
+    CONSTRAINT fk_event_notifications_booking
+        FOREIGN KEY (booking_id) REFERENCES bookings (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

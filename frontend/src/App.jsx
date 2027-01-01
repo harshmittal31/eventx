@@ -3,12 +3,11 @@ import "./App.css";
 import StaffDashboard from "./StaffDashboard";
 import { Html5QrcodeScanner } from "html5-qrcode";
 import { API_BASE } from "./apiConfig";
-
-const SECTION_INFO = {
-  VIP: { label: "VIP", color: "vip", description: "Premium experience" },
-  PREMIUM: { label: "Premium", color: "premium", description: "Enhanced seating" },
-  REGULAR: { label: "Regular", color: "regular", description: "Standard seating" },
-};
+import {
+  getVenueSectionInfo,
+  getVenueSectionName,
+  getVenueSections,
+} from "./venueSections";
 
 function getNotificationStorageKey(user) {
   const identity = user?.id ?? user?.userId ?? user?.email ?? "anonymous";
@@ -139,6 +138,7 @@ function App() {
   const [showWaitlist, setShowWaitlist] = useState(false);
   const [myWaitlist, setMyWaitlist] = useState([]);
   const [waitlistLoading, setWaitlistLoading] = useState(false);
+  const [acceptingWaitlistId, setAcceptingWaitlistId] = useState(null);
   const [showSupport, setShowSupport] = useState(false);
   const [supportRequests, setSupportRequests] = useState([]);
   const [supportForm, setSupportForm] = useState({ subject: "", message: "", bookingId: "" });
@@ -509,6 +509,23 @@ function App() {
       setShowWaitlist(true);
     } catch (err) {
       setError(err.message || "Unable to join the waitlist.");
+    }
+  };
+
+  const acceptWaitlistOffer = async (item) => {
+    setAcceptingWaitlistId(item.id);
+    setError("");
+    try {
+      const data = await customerRequest(`/waitlist/${item.id}/accept`, {
+        method: "POST",
+      });
+      setMessage(data.message || "Your free reservation is confirmed. No payment was taken.");
+      await Promise.all([fetchWaitlist(), fetchMyBookings()]);
+    } catch (err) {
+      setError(err.message || "Unable to accept this waitlist offer.");
+      await fetchWaitlist();
+    } finally {
+      setAcceptingWaitlistId(null);
     }
   };
 
@@ -1385,7 +1402,7 @@ function App() {
           : current
       );
 
-      setMessage("Booking cancelled successfully.");
+      setMessage("Free reservation cancelled successfully. No payment was taken or refunded.");
       await Promise.all([fetchMyBookings(), fetchSeats()]);
     } catch (err) {
       setError(err.message || "Unable to cancel booking.");
@@ -1395,7 +1412,7 @@ function App() {
   };
 
   // Seat map helpers.
-  const sections = ["VIP", "PREMIUM", "REGULAR"];
+  const sections = getVenueSections(seats);
 
   const getSeatClass = (seat) => {
     if (lockedSeats.some((item) => item.id === seat.id)) {
@@ -1705,8 +1722,13 @@ function App() {
 
       {showWaitlist && normalizedRole === "CUSTOMER" && (
         <section className="customer-feature-panel">
-          <div className="panel-heading"><div><p className="eyebrow">SOLD-OUT EVENT UPDATES</p><h2>My Waitlist</h2><p className="intro-description">Track waitlist status and position. Offers do not automatically book seats.</p></div><button className="refresh-button" type="button" onClick={fetchWaitlist} disabled={waitlistLoading}>Refresh</button></div>
-          {waitlistLoading ? <p className="state-message">Loading waitlist…</p> : myWaitlist.length === 0 ? <p className="state-message">You haven't joined any waitlists yet.</p> : <div className="feature-list">{myWaitlist.map((item) => <article className="feature-list-item" key={item.id}><div><strong>{item.event_name || item.name || `Event #${item.event_id}`}</strong><p>Position: {item.position ?? "—"} · Status: {item.status}</p><small>{item.event_date ? new Date(item.event_date).toLocaleString("en-IN") : ""}</small></div><div className="customer-feature-actions"><button className="refresh-button" type="button" onClick={() => { const e = events.find((ev) => String(ev.id) === String(item.event_id)); if (e) loadEventDetails(e); }}>View event</button>{["WAITING", "NOTIFIED"].includes(String(item.status).toUpperCase()) && <button className="danger-button" type="button" onClick={async () => { try { await customerRequest(`/waitlist/${item.event_id}`, { method: "DELETE" }); await fetchWaitlist(); } catch (err) { setError(err.message); } }}>Leave waitlist</button>}</div></article>)}</div>}
+          <div className="panel-heading"><div><p className="eyebrow">SOLD-OUT EVENT UPDATES</p><h2>My Waitlist</h2><p className="intro-description">Offers reserve one seat for five minutes. Accepting confirms a free reservation; no payment is taken.</p></div><button className="refresh-button" type="button" onClick={fetchWaitlist} disabled={waitlistLoading}>Refresh</button></div>
+          {waitlistLoading ? <p className="state-message">Loading waitlist…</p> : myWaitlist.length === 0 ? <p className="state-message">You haven't joined any waitlists yet.</p> : <div className="feature-list">{myWaitlist.map((item) => {
+            const isNotified = String(item.status).toUpperCase() === "NOTIFIED";
+            const offerExpiry = item.offer_expires_at ? new Date(item.offer_expires_at).getTime() : NaN;
+            const offerExpired = isNotified && (!Number.isFinite(offerExpiry) || offerExpiry <= Date.now());
+            return <article className="feature-list-item" key={item.id}><div><strong>{item.event_name || item.name || `Event #${item.event_id}`}</strong><p>Position: {item.position ?? "—"} · Status: {offerExpired ? "EXPIRED" : item.status}</p>{isNotified && !offerExpired && <p>Offer: {item.offered_seat_number || "Reserved seat"} · Accept by {new Date(item.offer_expires_at).toLocaleTimeString()}</p>}<small>{item.event_date ? new Date(item.event_date).toLocaleString("en-IN") : ""}</small></div><div className="customer-feature-actions"><button className="refresh-button" type="button" onClick={() => { const e = events.find((ev) => String(ev.id) === String(item.event_id)); if (e) loadEventDetails(e); }}>View event</button>{isNotified && !offerExpired && <button className="primary-button" type="button" disabled={acceptingWaitlistId === item.id} onClick={() => acceptWaitlistOffer(item)}>{acceptingWaitlistId === item.id ? "Confirming free reservation…" : "Accept free offer"}</button>}{["WAITING", "NOTIFIED"].includes(String(item.status).toUpperCase()) && <button className="danger-button" type="button" onClick={async () => { try { await customerRequest(`/waitlist/${item.event_id}`, { method: "DELETE" }); await fetchWaitlist(); } catch (err) { setError(err.message); } }}>Leave waitlist</button>}</div></article>;
+          })}</div>}
         </section>
       )}
 
@@ -2619,12 +2641,12 @@ function App() {
             <div className="seat-map">
               {sections.map((sectionName) => {
                 const sectionSeats = seats.filter(
-                  (seat) => seat.section === sectionName
+                  (seat) => getVenueSectionName(seat.section) === sectionName
                 );
 
                 if (sectionSeats.length === 0) return null;
 
-                const info = SECTION_INFO[sectionName];
+                const info = getVenueSectionInfo(sectionName);
 
                 return (
                   <section
@@ -2647,7 +2669,7 @@ function App() {
                     {Object.entries(groupedSeats)
                       .filter(([, rowSeats]) =>
                         rowSeats.some(
-                          (seat) => seat.section === sectionName
+                          (seat) => getVenueSectionName(seat.section) === sectionName
                         )
                       )
                       .map(([rowLabel, rowSeats]) => (
@@ -2660,7 +2682,7 @@ function App() {
                             {rowSeats
                               .filter(
                                 (seat) =>
-                                  seat.section === sectionName
+                                  getVenueSectionName(seat.section) === sectionName
                               )
                               .sort(
                                 (a, b) =>

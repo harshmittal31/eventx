@@ -13,7 +13,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the four-layer system architecture, e
 - `backend/src/config/venues/`: sample layouts suitable for event-specific `venueLayout` input.
 - MySQL: persistent events, seats, seat locks, bookings, booking seats, tickets, users, and waitlist entries.
 
-Booking confirmation consumes active seat locks in a database transaction and creates booking seats and tickets as one operation. Cancellation releases seats and reserves released seats for the earliest waitlisted users within its transaction.
+Booking confirmation consumes active seat locks in a database transaction and creates booking seats and tickets as one operation. An upcoming booking can be cancelled only before its event starts and only when none of its tickets has been used. Cancellation releases eligible seats and offers them to waitlisted customers within the same transaction.
 
 ## Setup
 
@@ -65,7 +65,7 @@ EventX's booking confirmation is a free reservation demo; its test-mode simulati
 
 ### Backend tests
 
-The backend integration tests use a separate MySQL database; they refuse to run when `TEST_DB_NAME` matches `DB_NAME`. Create and initialize a dedicated test database before running the full suite. If `eventx_test` already exists, choose a new empty name and set `TEST_DB_NAME` to that name:
+The backend integration tests require an explicitly configured, dedicated MySQL test database and refuse to run when `TEST_DB_NAME` is missing or matches `DB_NAME`. Create and initialize that test database before running the full suite. Integration tests insert generated fixture rows and do not clear or recreate tables. If `eventx_test` already exists, choose a different initialized test database and set `TEST_DB_NAME` to that name:
 
 ```powershell
 mysql -h localhost -u your_db_user -p -e "CREATE DATABASE eventx_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
@@ -74,13 +74,13 @@ $env:TEST_DB_NAME = "eventx_test"
 npm test
 ```
 
-Run these commands from `backend`. The integration tests use the connection credentials in `backend/.env`, select `TEST_DB_NAME` (default `eventx_test`), and only read from that database. Authentication middleware unit tests can run without MySQL with `node --test test/authMiddleware.test.js`.
+Run these commands from `backend`. The integration tests use the connection credentials in `backend/.env` and connect only to the explicitly named `TEST_DB_NAME`. They insert generated fixtures into that database but do not migrate, clear, or recreate its tables. Authentication middleware unit tests can run without MySQL with `node --test test/authMiddleware.test.js`.
 
 ### Schema verification
 
-`backend/schema.sql` includes the base tables and the ticket-transfer migration, with an additional `users.token_version` column used to revoke stale sessions. It is a fresh-database script: dump-specific `AUTO_INCREMENT` counters and any existing data are omitted; the column types and constraints are taken from the original database definitions rather than guessed.
+`backend/schema.sql` defines the current fresh-database structure, including ticket-transfer booking references, waitlist offer linkage, and the required foreign keys. It also includes `users.token_version`, which revokes stale sessions. It is a fresh-database script: dump-specific `AUTO_INCREMENT` counters and any existing data are omitted.
 
-One existing code/schema mismatch remains: `customerFeatureController` searches for bookings with status `COMPLETED`, while the supplied schema permits only `CONFIRMED` and `CANCELLED`. The current backend does not write `COMPLETED`; decide whether to add that status or remove the query branch before implementing booking completion. The `users.name` column is limited to 100 characters; profile updates enforce this, but registration does not.
+Bookings use `CONFIRMED` and `CANCELLED`; `COMPLETED` is an event status, not a booking status. Event transitions are enforced by the backend: drafts may be published or cancelled; published events may be cancelled or completed, and may return to draft only before bookings or active locks exist. Cancelled and completed events are terminal. An event cannot be marked completed before its start time.
 
 ## API overview
 
@@ -92,6 +92,7 @@ All paths below are relative to the API origin. Authenticated requests must incl
 | `POST` | `/api/auth/login` | Sign in and receive a JWT |
 | `GET` | `/api/events` | List published events |
 | `POST` | `/api/events` | Create an event and its seats (staff/admin) |
+| `PATCH` | `/api/events/:eventId` | Update event details or a permitted lifecycle status (staff/admin) |
 | `GET` | `/api/events/:eventId/seats` | Read event seats |
 | `POST` | `/api/events/:eventId/seats/:seatId/lock` | Temporarily lock an available seat |
 | `POST` | `/api/bookings/confirm` | Confirm a seat lock; supports `lockId` or `lockIds` |
@@ -105,6 +106,7 @@ All paths below are relative to the API origin. Authenticated requests must incl
 | `POST` | `/api/tickets/transfer/:transferId/reject` | Reject/cancel a pending transfer (either party) |
 | `POST` | `/api/waitlist/:eventId` | Join a sold-out event's waitlist |
 | `GET` | `/api/waitlist/my` | Read the authenticated customer's waitlist entries |
+| `POST` | `/api/waitlist/:waitlistId/accept` | Accept the authenticated customer's own active offer; creates a free confirmed reservation |
 | `POST` | `/api/waitlist/:eventId/promote` | Promote the next waiter (staff/admin) |
 
 ## Venue layouts and pricing
@@ -143,16 +145,20 @@ Either party can reject a pending transfer using `/api/tickets/transfer/:transfe
 
 Cancelling the owning booking or event also cancels the pending ticket and marks its transfer `REJECTED` in the same transaction.
 
-Apply [20261122_ticket_transfers.sql](backend/migrations/20261122_ticket_transfers.sql) before deploying the new endpoints. It creates `ticket_transfers` and widens `tickets.status` to support `PENDING_TRANSFER`.
+Transfer records retain their source booking and, after acceptance, recipient booking references. The sender's original booking total remains historical reservation data; the transfer does not process a payment.
 
-For an existing database, also apply [20261230_user_token_version.sql](backend/migrations/20261230_user_token_version.sql) once before deploying this version. Existing JWTs do not contain a token version and will be rejected after deployment, so users must sign in again. Password changes and admin role changes revoke that user's existing sessions.
+Customers can accept only their own active waitlist offer through `/api/waitlist/:waitlistId/accept`. Offers last five minutes. Acceptance immediately confirms a free reservation; expiry releases the seat and offers it to the next waiter when the event is still published and upcoming. The offer response does not expose internal seat-lock IDs.
+
+Event cancellation marks waiting and notified waitlist entries as cancelled, expires active locks, and cancels confirmed reservations. It creates no refund request: the free reservation demo does not charge customers.
+
+For an existing database, apply [20261122_ticket_transfers.sql](backend/migrations/20261122_ticket_transfers.sql), [20261230_user_token_version.sql](backend/migrations/20261230_user_token_version.sql), and then [20270101_phase2_integrity.sql](backend/migrations/20270101_phase2_integrity.sql) before deploying this version. Back up the database and review the Phase 2 migration preflight checks first; it stops on orphaned records and ambiguous notified offers, does not delete data, and backfills source-booking references only for pending transfers whose current ownership is unambiguous. Legacy completed transfers cannot have their original booking reconstructed safely and therefore retain a `NULL` source-booking reference. Existing JWTs without a token version will be rejected after deployment, so users must sign in again.
 
 ## Verification results
 
 | Check | Result |
 |---|---|
-| Authentication middleware unit tests | PASS — 4/4 via `node --test test/authMiddleware.test.js` |
-| Full backend integration suite | Not run in this security-fix session; requires `backend/.env` and an initialized isolated MySQL test database |
-| Backend dependency audit | PASS — `npm audit` reports 0 vulnerabilities |
-| Frontend production build | PASS — Vite reports a minified chunk over 500 kB |
+| Backend unit and safe HTTP tests | PASS — 18/18; excludes MySQL integration tests |
+| MySQL-backed Phase 2 integration tests | Not run — no explicit `TEST_DB_NAME` is configured; schema was not migrated or modified |
+| Frontend tests | PASS — 5/5 |
 | Frontend lint | PASS — `npm run lint` |
+| Frontend production build | PASS with configured placeholder API base URL; Vite warns that a minified chunk exceeds 500 kB |

@@ -40,11 +40,14 @@ const initiateTransfer = async (req, res) => {
         transactionStarted = true;
 
         const [tickets] = await connection.query(
-            `SELECT t.id, t.status AS ticket_status, b.user_id,
-                    b.status AS booking_status
+            `SELECT t.id, t.status AS ticket_status, b.id AS source_booking_id,
+                    b.user_id, b.status AS booking_status,
+                    e.status AS event_status,
+                    e.event_date > CURRENT_TIMESTAMP AS is_upcoming
              FROM tickets t
              JOIN booking_seats bs ON bs.id = t.booking_seat_id
              JOIN bookings b ON b.id = bs.booking_id
+             JOIN events e ON e.id = b.event_id
              WHERE t.id = ?
              FOR UPDATE`,
             [ticketId]
@@ -66,6 +69,14 @@ const initiateTransfer = async (req, res) => {
             return res.status(409).json({
                 success: false,
                 message: "Only a valid ticket from a confirmed booking can be transferred"
+            });
+        }
+        if (ticket.event_status !== "PUBLISHED" || Number(ticket.is_upcoming) !== 1) {
+            await rollback(connection, transactionStarted);
+            transactionStarted = false;
+            return res.status(409).json({
+                success: false,
+                message: "Tickets can be transferred only for future published events"
             });
         }
 
@@ -103,9 +114,9 @@ const initiateTransfer = async (req, res) => {
 
         const [transferResult] = await connection.execute(
             `INSERT INTO ticket_transfers
-                (ticket_id, sender_user_id, recipient_user_id, status)
-             VALUES (?, ?, ?, 'PENDING')`,
-            [ticketId, senderId, recipientId]
+                (ticket_id, sender_user_id, recipient_user_id, source_booking_id, status)
+             VALUES (?, ?, ?, ?, 'PENDING')`,
+            [ticketId, senderId, recipientId, ticket.source_booking_id]
         );
 
         await connection.commit();
@@ -195,10 +206,13 @@ const acceptTransfer = async (req, res) => {
         const [tickets] = await connection.query(
             `SELECT t.id, t.booking_seat_id, t.status AS ticket_status,
                     bs.booking_id, bs.price, b.user_id AS owner_id,
-                    b.event_id, b.status AS booking_status
+                    b.event_id, b.status AS booking_status,
+                    e.status AS event_status,
+                    e.event_date > CURRENT_TIMESTAMP AS is_upcoming
              FROM tickets t
              JOIN booking_seats bs ON bs.id = t.booking_seat_id
              JOIN bookings b ON b.id = bs.booking_id
+             JOIN events e ON e.id = b.event_id
              WHERE t.id = ?
              FOR UPDATE`,
             [transfer.ticket_id]
@@ -207,7 +221,9 @@ const acceptTransfer = async (req, res) => {
             tickets.length === 0 ||
             Number(tickets[0].owner_id) !== Number(transfer.sender_user_id) ||
             tickets[0].ticket_status !== "PENDING_TRANSFER" ||
-            tickets[0].booking_status !== "CONFIRMED"
+            tickets[0].booking_status !== "CONFIRMED" ||
+            tickets[0].event_status !== "PUBLISHED" ||
+            Number(tickets[0].is_upcoming) !== 1
         ) {
             await rollback(connection, transactionStarted);
             transactionStarted = false;
@@ -255,9 +271,11 @@ const acceptTransfer = async (req, res) => {
 
         const [transferUpdate] = await connection.execute(
             `UPDATE ticket_transfers
-             SET status = 'COMPLETED', resolved_at = CURRENT_TIMESTAMP
+             SET recipient_booking_id = ?,
+                 status = 'COMPLETED',
+                 resolved_at = CURRENT_TIMESTAMP
              WHERE id = ? AND status = 'PENDING'`,
-            [transferId]
+            [bookingResult.insertId, transferId]
         );
         if (transferUpdate.affectedRows !== 1) {
             throw new Error("Transfer status could not be completed");
@@ -410,6 +428,7 @@ const getMyTransfers = async (req, res) => {
         const userId = Number(req.user.userId);
         const [transfers] = await pool.execute(
             `SELECT tt.id, tt.ticket_id, tt.sender_user_id, tt.recipient_user_id,
+                    tt.source_booking_id, tt.recipient_booking_id,
                     tt.status, tt.created_at, t.ticket_code, t.status AS ticket_status,
                     e.name AS event_name, s.seat_number,
                     sender.email AS sender_email, recipient.email AS recipient_email
@@ -417,7 +436,15 @@ const getMyTransfers = async (req, res) => {
              JOIN tickets t ON t.id = tt.ticket_id
              JOIN booking_seats bs ON bs.id = t.booking_seat_id
              JOIN bookings b ON b.id = bs.booking_id
-             JOIN events e ON e.id = b.event_id
+             JOIN events e ON e.id = COALESCE(
+                 (SELECT recipient_booking.event_id
+                  FROM bookings recipient_booking
+                  WHERE recipient_booking.id = tt.recipient_booking_id),
+                 (SELECT source_booking.event_id
+                  FROM bookings source_booking
+                  WHERE source_booking.id = tt.source_booking_id),
+                 b.event_id
+             )
              JOIN seats s ON s.id = bs.seat_id
              JOIN users sender ON sender.id = tt.sender_user_id
              JOIN users recipient ON recipient.id = tt.recipient_user_id
@@ -437,6 +464,8 @@ const getMyTransfers = async (req, res) => {
                 seatNumber: transfer.seat_number,
                 senderEmail: transfer.sender_email,
                 recipientEmail: transfer.recipient_email,
+                sourceBookingId: transfer.source_booking_id,
+                recipientBookingId: transfer.recipient_booking_id,
                 status: transfer.status,
                 createdAt: transfer.created_at,
                 isSender: Number(transfer.sender_user_id) === userId

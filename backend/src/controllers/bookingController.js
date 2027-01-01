@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const pool = require("../config/db");
 const customerWaitlistPromotion = require("../utils/customerWaitlistPromotion");
+const promoteNextWaitlistEntry = require("../utils/promoteNextWaitlistEntry");
 
 const MAX_BOOKING_RETRIES = 3;
 
@@ -259,11 +260,34 @@ const confirmBooking = async (req, res) => {
         // 2. READ LOCK IDS
         // ==================================================
 
+        const waitlistOfferId = req.waitlistOfferId;
         const { lockId, lockIds } = req.body || {};
 
         let requestedLockIds;
 
-        if (Array.isArray(lockIds)) {
+        if (waitlistOfferId !== undefined) {
+            const [offerRows] = await pool.query(
+                `SELECT status, seat_lock_id
+                 FROM waitlist
+                 WHERE id = ? AND user_id = ?`,
+                [waitlistOfferId, userId]
+            );
+
+            if (!offerRows.length) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Waitlist offer not found"
+                });
+            }
+            if (offerRows[0].status !== "NOTIFIED" || !offerRows[0].seat_lock_id) {
+                return res.status(409).json({
+                    success: false,
+                    message: "This waitlist offer is no longer available"
+                });
+            }
+
+            requestedLockIds = [offerRows[0].seat_lock_id];
+        } else if (Array.isArray(lockIds)) {
             requestedLockIds = lockIds;
         } else if (
             lockId !== undefined &&
@@ -387,10 +411,10 @@ const confirmBooking = async (req, res) => {
         // event cancellation from racing the booking transaction.
         for (const currentEventId of orderedEventIds) {
             const [eventRows] = await connection.query(
-                `SELECT id, status
+                `SELECT id, status,
+                        event_date > CURRENT_TIMESTAMP AS is_upcoming
                  FROM events
-                 WHERE id = ?
-                 LOCK IN SHARE MODE`,
+                 WHERE id = ? ${waitlistOfferId !== undefined ? "FOR UPDATE" : "LOCK IN SHARE MODE"}`,
                 [currentEventId]
             );
 
@@ -404,13 +428,38 @@ const confirmBooking = async (req, res) => {
                 });
             }
 
-            if (eventRows[0].status !== "PUBLISHED") {
+            if (
+                eventRows[0].status !== "PUBLISHED" ||
+                Number(eventRows[0].is_upcoming) !== 1
+            ) {
                 await connection.rollback();
                 transactionStarted = false;
 
                 return res.status(409).json({
                     success: false,
-                    message: "Bookings are only available for published events"
+                    message: "Bookings are available only for future published events"
+                });
+            }
+        }
+
+        if (waitlistOfferId !== undefined) {
+            const [offerRows] = await connection.query(
+                `SELECT status, seat_lock_id
+                 FROM waitlist
+                 WHERE id = ? AND user_id = ?
+                 FOR UPDATE`,
+                [waitlistOfferId, userId]
+            );
+            if (
+                !offerRows.length ||
+                offerRows[0].status !== "NOTIFIED" ||
+                String(offerRows[0].seat_lock_id) !== String(orderedLockIds[0])
+            ) {
+                await connection.rollback();
+                transactionStarted = false;
+                return res.status(409).json({
+                    success: false,
+                    message: "This waitlist offer is no longer available"
                 });
             }
         }
@@ -442,9 +491,11 @@ const confirmBooking = async (req, res) => {
                 await connection.rollback();
                 transactionStarted = false;
 
-                return res.status(404).json({
+                return res.status(waitlistOfferId !== undefined ? 409 : 404).json({
                     success: false,
-                    message: `Seat lock ${currentLockId} was not found`
+                    message: waitlistOfferId !== undefined
+                        ? "This waitlist offer is no longer available"
+                        : `Seat lock ${currentLockId} was not found`
                 });
             }
 
@@ -477,8 +528,9 @@ const confirmBooking = async (req, res) => {
 
                 return res.status(409).json({
                     success: false,
-                    message:
-                        `Seat lock ${currentLockId} is no longer active`
+                    message: waitlistOfferId !== undefined
+                        ? "This waitlist offer is no longer available"
+                        : `Seat lock ${currentLockId} is no longer active`
                 });
             }
 
@@ -513,9 +565,31 @@ const confirmBooking = async (req, res) => {
                     SET status = 'AVAILABLE'
                     WHERE id = ?
                     AND status = 'HELD'
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM seat_locks
+                        WHERE seat_id = ?
+                          AND status = 'ACTIVE'
+                          AND expires_at > CURRENT_TIMESTAMP
+                    )
                     `,
-                    [lock.seat_id]
+                    [lock.seat_id, lock.seat_id]
                 );
+
+                if (waitlistOfferId !== undefined) {
+                    await connection.query(
+                        `UPDATE waitlist
+                         SET status = 'EXPIRED'
+                         WHERE id = ? AND user_id = ?
+                           AND seat_lock_id = ? AND status = 'NOTIFIED'`,
+                        [waitlistOfferId, userId, lock.id]
+                    );
+                    await promoteNextWaitlistEntry(
+                        connection,
+                        lock.event_id || orderedEventIds[0],
+                        lock.seat_id
+                    );
+                }
             }
 
             await connection.commit();
@@ -523,11 +597,12 @@ const confirmBooking = async (req, res) => {
 
             return res.status(409).json({
                 success: false,
-                message:
-                    "One or more seat locks have expired. Please select the seats again.",
-                expiredLockIds: expiredLocks.map(
-                    lock => lock.id
-                )
+                message: waitlistOfferId !== undefined
+                    ? "This waitlist offer has expired. The next customer will be notified if one is waiting."
+                    : "One or more seat locks have expired. Please select the seats again.",
+                ...(waitlistOfferId === undefined
+                    ? { expiredLockIds: expiredLocks.map(lock => lock.id) }
+                    : {})
             });
         }
 
@@ -793,6 +868,19 @@ const confirmBooking = async (req, res) => {
             });
         }
 
+        if (waitlistOfferId !== undefined) {
+            const [offerUpdate] = await connection.query(
+                `UPDATE waitlist
+                 SET status = 'FULFILLED'
+                 WHERE id = ? AND user_id = ? AND status = 'NOTIFIED'
+                   AND seat_lock_id = ?`,
+                [waitlistOfferId, userId, orderedLockIds[0]]
+            );
+            if (offerUpdate.affectedRows !== 1) {
+                throw new Error("Waitlist offer could not be marked fulfilled");
+            }
+        }
+
         // ==================================================
         // 12. COMMIT THE COMPLETE BOOKING
         // ==================================================
@@ -897,6 +985,25 @@ const confirmBooking = async (req, res) => {
     }
 };
 
+const acceptWaitlistOffer = async (req, res) => {
+    const waitlistOfferId = Number(req.params.waitlistId);
+    if (!Number.isSafeInteger(waitlistOfferId) || waitlistOfferId < 1) {
+        return res.status(400).json({
+            success: false,
+            message: "Valid waitlist ID is required"
+        });
+    }
+    if (!req.user || !req.user.userId) {
+        return res.status(401).json({
+            success: false,
+            message: "Authentication required"
+        });
+    }
+
+    req.waitlistOfferId = waitlistOfferId;
+    return confirmBooking(req, res);
+};
+
 // ======================================================
 // CANCEL BOOKING
 // PATCH /api/bookings/:bookingId/cancel
@@ -944,6 +1051,42 @@ const cancelBooking = async (req, res) => {
         // ============================================
         // 3. LOCK BOOKING + VERIFY OWNERSHIP
         // ============================================
+
+        const [bookingEventRows] = await connection.query(
+            `SELECT event_id
+             FROM bookings
+             WHERE id = ? AND user_id = ?`,
+            [bookingId, userId]
+        );
+        if (!bookingEventRows.length) {
+            await connection.rollback();
+            transactionStarted = false;
+            return res.status(404).json({
+                success: false,
+                message: "Booking not found"
+            });
+        }
+
+        const [eventRows] = await connection.query(
+            `SELECT id, status,
+                    event_date > CURRENT_TIMESTAMP AS is_upcoming
+             FROM events
+             WHERE id = ?
+             FOR UPDATE`,
+            [bookingEventRows[0].event_id]
+        );
+        if (
+            !eventRows.length ||
+            eventRows[0].status !== "PUBLISHED" ||
+            Number(eventRows[0].is_upcoming) !== 1
+        ) {
+            await connection.rollback();
+            transactionStarted = false;
+            return res.status(409).json({
+                success: false,
+                message: "Bookings can be cancelled only before a published event starts"
+            });
+        }
 
         const [bookingRows] = await connection.query(
             `
@@ -1001,10 +1144,13 @@ const cancelBooking = async (req, res) => {
                 bs.price,
                 s.seat_number,
                 s.section,
-                s.status AS seat_status
+                s.status AS seat_status,
+                t.status AS ticket_status
             FROM booking_seats bs
             JOIN seats s
                 ON s.id = bs.seat_id
+            LEFT JOIN tickets t
+                ON t.booking_seat_id = bs.id
             WHERE bs.booking_id = ?
             ORDER BY s.id ASC
             FOR UPDATE
@@ -1019,6 +1165,18 @@ const cancelBooking = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "No seats found for this booking"
+            });
+        }
+
+        const usedTicket = bookingSeatRows.find(
+            seat => seat.ticket_status === "USED"
+        );
+        if (usedTicket) {
+            await connection.rollback();
+            transactionStarted = false;
+            return res.status(409).json({
+                success: false,
+                message: `Ticket for seat ${usedTicket.seat_number} has already been used. Cancellation was not applied.`
             });
         }
 
@@ -1119,102 +1277,26 @@ const cancelBooking = async (req, res) => {
         }
 
         // ============================================
-        // 9. FIND WAITLIST ENTRIES
-        // ============================================
-        // Preserve the original behaviour of notifying
-        // the earliest waiting users. For a multi-seat
-        // cancellation, consider up to one entry per seat.
-        // ============================================
-
-        const [waitlistRows] = await connection.query(
-            `
-            SELECT
-                id,
-                event_id,
-                user_id,
-                status,
-                position
-            FROM waitlist
-            WHERE event_id = ?
-              AND status = 'WAITING'
-            ORDER BY position ASC, id ASC
-            LIMIT ?
-            FOR UPDATE
-            `,
-            [booking.event_id, releasedSeats.length]
-        );
-
+        // 9. Promote waitlisted customers only while the event remains eligible.
         const promotedWaitlist = [];
-
-        // ============================================
-        // 10. MARK WAITLIST ENTRIES AS NOTIFIED
-        // ============================================
-
-        for (let index = 0; index < waitlistRows.length; index++) {
-            const waitlistEntry = waitlistRows[index];
-            const releasedSeat = releasedSeats[index];
-            const lockId = crypto.randomUUID();
-            const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-
-            const [seatUpdateResult] = await connection.query(
-                `
-                UPDATE seats
-                SET status = 'HELD'
-                WHERE id = ?
-                  AND status = 'AVAILABLE'
-                `,
-                [releasedSeat.seatId]
+        for (const releasedSeat of releasedSeats) {
+            const result = await promoteNextWaitlistEntry(
+                connection,
+                booking.event_id,
+                releasedSeat.seatId
             );
-
-            if (seatUpdateResult.affectedRows !== 1) {
-                throw new Error(
-                    `Failed to reserve released seat ${releasedSeat.seatNumber} for the waitlist`
-                );
+            if (result.ok) {
+                promotedWaitlist.push(customerWaitlistPromotion({
+                    id: result.promotion.waitlistId,
+                    userId: result.promotion.userId,
+                    eventId: result.promotion.eventId,
+                    position: result.promotion.position,
+                    status: result.promotion.status,
+                    seatId: result.promotion.seat.id,
+                    lockId: result.promotion.lock.id,
+                    expiresAt: result.promotion.lock.expiresAt
+                }));
             }
-
-            await connection.query(
-                `
-                INSERT INTO seat_locks
-                    (id, seat_id, user_id, expires_at, status)
-                VALUES (?, ?, ?, ?, 'ACTIVE')
-                `,
-                [
-                    lockId,
-                    releasedSeat.seatId,
-                    waitlistEntry.user_id,
-                    expiresAt
-                ]
-            );
-
-            const [waitlistUpdateResult] =
-                await connection.query(
-                    `
-                    UPDATE waitlist
-                    SET
-                        status = 'NOTIFIED',
-                        notified_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                      AND status = 'WAITING'
-                    `,
-                    [waitlistEntry.id]
-                );
-
-            if (waitlistUpdateResult.affectedRows !== 1) {
-                throw new Error(
-                    `Failed to promote waitlist entry ${waitlistEntry.id}`
-                );
-            }
-
-            promotedWaitlist.push({
-                id: waitlistEntry.id,
-                userId: waitlistEntry.user_id,
-                eventId: waitlistEntry.event_id,
-                position: waitlistEntry.position,
-                status: "NOTIFIED",
-                seatId: releasedSeat.seatId,
-                lockId,
-                expiresAt
-            });
         }
 
         // ============================================
@@ -1231,8 +1313,6 @@ const cancelBooking = async (req, res) => {
         // backward compatibility and add array fields.
         // ============================================
 
-        const customerVisiblePromotions = promotedWaitlist.map(customerWaitlistPromotion);
-
         return res.status(200).json({
             success: true,
             message: "Booking cancelled successfully",
@@ -1245,11 +1325,11 @@ const cancelBooking = async (req, res) => {
 
             // Original single-seat response fields.
             releasedSeat: releasedSeats[0],
-            waitlistPromotion: customerVisiblePromotions[0] || null,
+            waitlistPromotion: promotedWaitlist[0] || null,
 
             // Multi-seat response fields.
             releasedSeats,
-            waitlistPromotions: customerVisiblePromotions
+            waitlistPromotions: promotedWaitlist
         });
 
     } catch (error) {
@@ -1479,6 +1559,7 @@ const getMyBookings = async (req, res) => {
 
 module.exports = {
     confirmBooking,
+    acceptWaitlistOffer,
     cancelBooking,
     getMyBookings
 };
