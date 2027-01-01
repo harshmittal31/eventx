@@ -25,6 +25,7 @@ process.env.DB_NAME = testDatabase;
 const app = require("../src/app");
 const pool = require("../src/config/db");
 const validateEnv = require("../src/config/validateEnv");
+const { getFrontendOrigins } = require("../src/config/frontendOrigins");
 
 let server;
 let apiUrl;
@@ -92,7 +93,7 @@ test("health endpoint responds", async () => {
 });
 
 test("CORS advertises only the configured frontend origin", async () => {
-    const allowedOrigin = process.env.FRONTEND_URL || "http://localhost:5173";
+    const [allowedOrigin] = getFrontendOrigins();
     const allowedResponse = await fetch(`${apiUrl}/health`, {
         headers: { Origin: allowedOrigin }
     });
@@ -104,10 +105,7 @@ test("CORS advertises only the configured frontend origin", async () => {
         allowedResponse.headers.get("access-control-allow-origin"),
         allowedOrigin
     );
-    assert.equal(
-        deniedResponse.headers.get("access-control-allow-origin"),
-        allowedOrigin
-    );
+    assert.equal(deniedResponse.headers.get("access-control-allow-origin"), null);
 });
 
 test("events endpoint reads the initialized test database", async () => {

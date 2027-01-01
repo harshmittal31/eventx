@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
 import StaffDashboard from "./StaffDashboard";
 import { Html5QrcodeScanner } from "html5-qrcode";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import { API_BASE } from "./apiConfig";
 
 const SECTION_INFO = {
   VIP: { label: "VIP", color: "vip", description: "Premium experience" },

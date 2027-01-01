@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const pool = require("../config/db");
+const customerWaitlistPromotion = require("../utils/customerWaitlistPromotion");
 
 const MAX_BOOKING_RETRIES = 3;
 
@@ -886,7 +887,7 @@ const confirmBooking = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Booking confirmation failed",
-            error: error.message
+            error: "Internal server error"
         });
 
     } finally {
@@ -1230,6 +1231,8 @@ const cancelBooking = async (req, res) => {
         // backward compatibility and add array fields.
         // ============================================
 
+        const customerVisiblePromotions = promotedWaitlist.map(customerWaitlistPromotion);
+
         return res.status(200).json({
             success: true,
             message: "Booking cancelled successfully",
@@ -1242,11 +1245,11 @@ const cancelBooking = async (req, res) => {
 
             // Original single-seat response fields.
             releasedSeat: releasedSeats[0],
-            waitlistPromotion: promotedWaitlist[0] || null,
+            waitlistPromotion: customerVisiblePromotions[0] || null,
 
             // Multi-seat response fields.
             releasedSeats,
-            waitlistPromotions: promotedWaitlist
+            waitlistPromotions: customerVisiblePromotions
         });
 
     } catch (error) {
@@ -1267,7 +1270,7 @@ const cancelBooking = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Booking cancellation failed",
-            error: error.message
+            error: "Internal server error"
         });
 
     } finally {

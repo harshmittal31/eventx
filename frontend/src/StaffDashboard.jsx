@@ -3,8 +3,7 @@ import { Html5QrcodeScanner } from "html5-qrcode";
 import "./StaffDashboard.css";
 import AdminRefundPanel from "./AdminRefundPanel";
 import "./refund-admin.css";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import { API_BASE } from "./apiConfig";
 
 export default function StaffDashboard() {
   const [user, setUser] = useState(() => {

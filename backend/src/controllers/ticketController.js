@@ -417,12 +417,10 @@ const createTicket = async (req, res) => {
         return res.status(500).json({
 
             success: false,
-
             message:
                 "Failed to create ticket",
-
             error:
-                error.message
+                "Internal server error"
 
         });
 
@@ -646,12 +644,10 @@ const getMyTickets = async (req, res) => {
         return res.status(500).json({
 
             success: false,
-
             message:
                 "Failed to fetch tickets",
-
             error:
-                error.message
+                "Internal server error"
 
         });
 
@@ -1155,12 +1151,10 @@ const verifyTicket = async (req, res) => {
         return res.status(500).json({
 
             success: false,
-
             message:
                 "Failed to verify ticket",
-
             error:
-                error.message
+                "Internal server error"
 
         });
 

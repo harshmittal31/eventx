@@ -1,5 +1,7 @@
 const express = require("express");
 const cors = require("cors");
+const pool = require("./config/db");
+const { createCorsOptions } = require("./config/frontendOrigins");
 
 const eventRoutes = require("./routes/eventRoutes");
 const authRoutes = require("./routes/authRoutes");
@@ -15,9 +17,7 @@ const notificationRoutes = require("./routes/notificationRoutes");
 
 const app = express();
 
-app.use(cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:5173"
-}));
+app.use(cors(createCorsOptions()));
 app.use(express.json());
 
 app.get("/api/health", (req, res) => {
@@ -25,6 +25,22 @@ app.get("/api/health", (req, res) => {
         success: true,
         message: "EventX API is running"
     });
+});
+
+app.get("/api/ready", async (req, res) => {
+    try {
+        await pool.execute("SELECT 1");
+        return res.json({
+            success: true,
+            message: "EventX API and database are ready"
+        });
+    } catch (error) {
+        console.error("Readiness check failed:", error);
+        return res.status(503).json({
+            success: false,
+            message: "Database is unavailable"
+        });
+    }
 });
 
 app.use("/api/events", eventRoutes);

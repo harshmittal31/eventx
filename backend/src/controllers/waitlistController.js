@@ -234,10 +234,8 @@ const joinWaitlist = async (req, res) => {
         return res.status(500).json({
 
             success: false,
-
             message: "Failed to join waitlist",
-
-            error: error.message
+            error: "Internal server error"
         });
 
     } finally {
@@ -312,10 +310,8 @@ const getMyWaitlist = async (req, res) => {
         return res.status(500).json({
 
             success: false,
-
             message: "Failed to fetch waitlist",
-
-            error: error.message
+            error: "Internal server error"
         });
 
     } finally {
@@ -641,10 +637,8 @@ const promoteWaitlist = async (req, res) => {
         return res.status(500).json({
 
             success: false,
-
             message: "Waitlist promotion failed",
-
-            error: error.message
+            error: "Internal server error"
         });
 
     } finally {

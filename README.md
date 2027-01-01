@@ -33,7 +33,7 @@ Requirements: Node.js, npm, and MySQL 8.0 or later.
    Copy-Item .env.example .env
    ```
 
-   `PORT` defaults to `5000`; `FRONTEND_URL` defaults to `http://localhost:5173`. The API exits with a list of missing required variables if its configuration is incomplete.
+   `PORT` defaults to `5000`; `FRONTEND_URL` defaults to `http://localhost:5173` in development and accepts comma-separated exact origins. Production requires HTTPS frontend origins and distinct, non-placeholder signing secrets of at least 32 bytes. The API exits with a list of missing required variables if its configuration is incomplete.
 
 3. Install backend dependencies and start the API:
 
@@ -51,7 +51,17 @@ Requirements: Node.js, npm, and MySQL 8.0 or later.
    npm run dev
    ```
 
-The API health check is `GET /api/health`.
+`GET /api/health` is a process liveness check. `GET /api/ready` checks database connectivity and returns HTTP 503 when the database is unavailable.
+Unexpected booking, ticket, and waitlist failures keep their existing response fields but return a generic `error` value instead of exposing internal exception text. Booking-cancellation waitlist promotion objects omit the promoted customer's user ID and internal seat-lock ID.
+
+### Production hosting configuration
+
+- **Vercel frontend:** set `VITE_API_URL` to the deployed backend HTTPS URL ending in `/api`; production builds fail if it is missing or points to HTTP/localhost.
+- **Render backend:** use the `backend` root directory, `npm install` as the build command, and `npm start` as the start command. Set `NODE_ENV=production`, `FRONTEND_URL` to the exact Vercel HTTPS origin (comma-separated if more than one), the database connection variables, and independent `JWT_SECRET` and `TICKET_HMAC_SECRET` values. Generate both secrets as random values of at least 32 bytes; do not use the example placeholders.
+- Configure the Render health check with `/api/ready` when it should require MySQL availability, or `/api/health` when checking only that the API process is alive.
+- **Railway MySQL:** allow connections from the Render service, provide its host, user, password, and database name to the backend, and import `backend/schema.sql` into a fresh database before starting the API. For an existing database, apply the migrations required by the deployed code before release.
+
+EventX's booking confirmation is a free reservation demo; its test-mode simulation does not charge money.
 
 ### Backend tests
 

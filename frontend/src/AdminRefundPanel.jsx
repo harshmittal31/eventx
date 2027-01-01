@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import "./refund-admin.css";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import { API_BASE } from "./apiConfig";
 const STATUSES = ["PENDING_REVIEW", "APPROVED", "REJECTED", "PROCESSING", "REFUNDED", "FAILED"];
 
 // Keep the UI aligned with the backend's permitted refund status transitions.
